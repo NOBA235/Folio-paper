@@ -1,0 +1,111 @@
+import type { GestureTag } from "@/lib/vision/gestureDetect";
+
+export interface OcrResult {
+  transcription: string;
+  detectedSymbol: GestureTag | null;
+  subject: string;
+  confidence: number;
+  mocked: boolean;
+  latencyMs: number;
+}
+
+const GEMINI_ENDPOINT =
+  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+
+const OCR_PROMPT = [
+  "You are reading a tight crop of fresh handwritten ink from a physical sheet of paper.",
+  "Transcribe the handwriting, math equation, or diagram label verbatim.",
+  "Also check if the user drew a trailing '?' (asking for a hint) or '~' (asking to animate/simulate).",
+  'Return strict JSON with keys: {"transcription": string, "detectedSymbol": "?" | "~" | null, "subject": string, "confidence": number}.',
+  "Keep subject to 1-2 lowercase words (e.g. calculus, physics, circuits, geometry, notes).",
+].join(" ");
+
+export async function readHandwriting(
+  imageBase64: string,
+  mimeType = "image/png",
+  gestureHint: GestureTag | null = null,
+): Promise<OcrResult> {
+  const t0 = performance.now();
+  const apiKey = process.env.GEMINI_API_KEY;
+
+  if (!apiKey) {
+    return mockOcr(gestureHint, performance.now() - t0);
+  }
+
+  const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "");
+
+  try {
+    const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: OCR_PROMPT },
+              { inline_data: { mime_type: mimeType, data: cleanBase64 } },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.1,
+          responseMimeType: "application/json",
+        },
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`Gemini OCR ${res.status}: ${errText.slice(0, 160)}`);
+    }
+
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+    const parsed = safeJson(raw);
+    const sym = parsed?.detectedSymbol === "?" || parsed?.detectedSymbol === "~" ? parsed.detectedSymbol : gestureHint;
+
+    return {
+      transcription: typeof parsed?.transcription === "string" ? parsed.transcription.trim() : raw.trim(),
+      detectedSymbol: sym,
+      subject: typeof parsed?.subject === "string" ? parsed.subject.toLowerCase() : "notes",
+      confidence: typeof parsed?.confidence === "number" ? clamp01(parsed.confidence) : 0.85,
+      mocked: false,
+      latencyMs: Math.round(performance.now() - t0),
+    };
+  } catch (err) {
+    console.warn("[visionClient] falling back after error:", (err as Error).message);
+    return mockOcr(gestureHint, performance.now() - t0);
+  }
+}
+
+function mockOcr(gestureHint: GestureTag | null, elapsed: number): OcrResult {
+  const transcription =
+    gestureHint === "~"
+      ? "y = A sin(ωx + φ) ~"
+      : gestureHint === "?"
+        ? "d/dx [sin(x^2)] = ?"
+        : "F = -kx (Hooke's law)";
+  return {
+    transcription,
+    detectedSymbol: gestureHint,
+    subject: gestureHint === "~" ? "waves" : gestureHint === "?" ? "calculus" : "physics",
+    confidence: 0.6,
+    mocked: true,
+    latencyMs: Math.round(elapsed),
+  };
+}
+
+function safeJson(text: string): Record<string, unknown> | null {
+  try {
+    const cleaned = text.replace(/^```json\s*/i, "").replace(/```$/i, "").trim();
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function clamp01(v: number) {
+  return Math.min(1, Math.max(0, v));
+}

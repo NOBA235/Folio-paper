@@ -1,6 +1,20 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { AnalyzeInkResponse } from "@/app/api/analyze-ink/route";
+import ArOverlayLayer, { type PaperAnnotation } from "@/components/ArOverlayLayer";
+import BenchmarkModal, { type SessionMetric } from "@/components/BenchmarkModal";
+import MemorySidebar from "@/components/MemorySidebar";
+import type { ConceptEdgeRecord, PageRecord, PageSnapshot } from "@/lib/db/supabase";
+import { detectCropGesture } from "@/lib/vision/gestureDetect";
+import {
+  DEMO_PRESETS,
+  SIM_H,
+  SIM_QUAD,
+  SIM_W,
+  SimulatedDesk,
+  type DemoStrokePreset,
+} from "@/lib/vision/simulatedDesk";
 import {
   affineAt,
   computeHomography,
@@ -15,10 +29,12 @@ import {
 import { InkStabilizer, type Box, type InkStatus } from "@/lib/vision/inkDiff";
 
 const STORAGE_KEY = "folio.calibration.v1";
+const SHEET_STORAGE_KEY = "folio.sheet.v1";
 const FLAT_LONG = 560;
 const WORK_MAX = 960;
 const INK_INTERVAL = 100;
-const MAX_SETTLED = 8;
+const MAX_SETTLED = 6;
+const CROP_PAD = 14;
 
 const SHEETS = { a4: 297 / 210, letter: 11 / 8.5 } as const;
 type Sheet = keyof typeof SHEETS;
@@ -75,6 +91,42 @@ function loadCalibration(): { quad: Quad; sheet: Sheet; landscape: boolean } | n
   }
 }
 
+function speakNudge(text: string) {
+  if (typeof window === "undefined" || !("speechSynthesis" in window) || !text.trim()) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.04;
+    u.pitch = 1.0;
+    u.volume = 0.85;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // Ignore autoplay / synthesis restrictions
+  }
+}
+
+function cropFromImageData(src: ImageData, box: Box) {
+  const x0 = Math.max(0, Math.floor(box.x - CROP_PAD));
+  const y0 = Math.max(0, Math.floor(box.y - CROP_PAD));
+  const x1 = Math.min(src.width, Math.ceil(box.x + box.w + CROP_PAD));
+  const y1 = Math.min(src.height, Math.ceil(box.y + box.h + CROP_PAD));
+  const w = Math.max(1, x1 - x0);
+  const h = Math.max(1, y1 - y0);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+  const out = ctx.createImageData(w, h);
+  for (let y = 0; y < h; y++) {
+    const srcOff = ((y0 + y) * src.width + x0) * 4;
+    const dstOff = y * w * 4;
+    out.data.set(src.data.subarray(srcOff, srcOff + w * 4), dstOff);
+  }
+  ctx.putImageData(out, 0, 0);
+  return { dataUrl: canvas.toDataURL("image/png"), pixels: out };
+}
+
 function poly(ctx: CanvasRenderingContext2D, pts: Point[]) {
   ctx.beginPath();
   pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
@@ -110,6 +162,7 @@ function drawCameraOverlay(
   fh: number,
   dpr: number,
   settled: Settled[],
+  showTestCard: boolean,
 ) {
   const { width, height } = ctx.canvas;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -139,49 +192,32 @@ function drawCameraOverlay(
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
   }
-  duoStroke(ctx, dpr, 0.6, 0.35);
+  duoStroke(ctx, dpr, 0.6, 0.28);
 
-  // AR test card pinned to the right margin of the sheet
-  const bx = fw * 0.64, by = fh * 0.05, bw = fw * 0.3, bh = fh * 0.13;
-  poly(ctx, rectPts(flatToOv, bx, by, bw, bh));
-  ctx.fillStyle = "rgba(255,255,255,0.92)";
-  ctx.fill();
-  ctx.lineWidth = dpr;
-  ctx.strokeStyle = "#000";
-  ctx.stroke();
+  if (showTestCard) {
+    const bx = fw * 0.64, by = fh * 0.05, bw = fw * 0.3, bh = fh * 0.12;
+    poly(ctx, rectPts(flatToOv, bx, by, bw, bh));
+    ctx.fillStyle = "rgba(255,255,255,0.88)";
+    ctx.fill();
+    ctx.lineWidth = dpr;
+    ctx.strokeStyle = "#000";
+    ctx.stroke();
 
-  ctx.beginPath();
-  for (let i = 1; i <= 3; i++) {
-    const y = by + bh * (0.38 + i * 0.15);
-    const a = transformPoint(flatToOv, { x: bx + bw * 0.08, y });
-    const b = transformPoint(flatToOv, { x: bx + bw * 0.92, y });
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
+    const tx = bx + bw * 0.08, ty = by + bh * 0.36;
+    ctx.setTransform(...affineAt(flatToOv, tx, ty));
+    ctx.fillStyle = "#000";
+    ctx.font = `600 ${Math.max(8, fh * 0.02)}px ui-monospace, monospace`;
+    ctx.textBaseline = "alphabetic";
+    ctx.fillText("AR / PLANE LOCK", tx, ty);
+    ctx.fillStyle = "rgba(0,0,0,0.6)";
+    ctx.font = `500 ${Math.max(7, fh * 0.017)}px ui-sans-serif, sans-serif`;
+    ctx.fillText("Write + pause 1.5s", tx, ty + fh * 0.032);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
-  ctx.lineWidth = 0.75 * dpr;
-  ctx.strokeStyle = "rgba(0,0,0,0.35)";
-  ctx.stroke();
-
-  const tx = bx + bw * 0.08, ty = by + bh * 0.3;
-  ctx.setTransform(...affineAt(flatToOv, tx, ty));
-  ctx.fillStyle = "#000";
-  ctx.font = `600 ${Math.max(8, fh * 0.022)}px ui-monospace, monospace`;
-  ctx.textBaseline = "alphabetic";
-  ctx.fillText("AR / PLANE LOCK", tx, ty);
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
 
   for (const s of settled) {
     poly(ctx, rectPts(flatToOv, s.box.x - 3, s.box.y - 3, s.box.w + 6, s.box.h + 6));
-    duoStroke(ctx, dpr, 1.2);
-    const lx = s.box.x - 3, ly = s.box.y - 6;
-    ctx.setTransform(...affineAt(flatToOv, lx, ly));
-    ctx.font = `600 ${Math.max(8, fh * 0.02)}px ui-monospace, monospace`;
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "rgba(0,0,0,0.6)";
-    ctx.strokeText(`ink ${s.n}`, lx, ly);
-    ctx.fillStyle = "#fff";
-    ctx.fillText(`ink ${s.n}`, lx, ly);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    duoStroke(ctx, dpr, 1.1, 0.85);
   }
 }
 
@@ -226,33 +262,58 @@ export default function PaperWorkspace() {
   const [quad, setQuad] = useState<Quad>(DEFAULT_QUAD);
   const [sheet, setSheet] = useState<Sheet>("a4");
   const [landscape, setLandscape] = useState(false);
+  const [voice, setVoice] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [cam, setCam] = useState<Cam>({ state: "starting" });
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [deviceId, setDeviceId] = useState("");
   const [videoAspect, setVideoAspect] = useState(16 / 9);
+  const [overlaySize, setOverlaySize] = useState({ w: 0, h: 0 });
   const [dragging, setDragging] = useState<number | null>(null);
   const [placing, setPlacing] = useState<number | null>(null);
   const [announce, setAnnounce] = useState("");
   const [stats, setStats] = useState<Stats>({ fps: 0, frameMs: 0, warpMs: 0, ink: "calibrating", stableMs: 0, settled: 0 });
   const [H, setH] = useState<Mat3 | null>(null);
+  const [annotations, setAnnotations] = useState<PaperAnnotation[]>([]);
+  const [analyzingBox, setAnalyzingBox] = useState<Box | null>(null);
+  const [activeTag, setActiveTag] = useState("#P1");
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [pages, setPages] = useState<PageRecord[]>([]);
+  const [edges, setEdges] = useState<ConceptEdgeRecord[]>([]);
+  const [memoryBackend, setMemoryBackend] = useState<"supabase" | "memory">("memory");
+  const [switchingSheet, setSwitchingSheet] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [benchmarkOpen, setBenchmarkOpen] = useState(false);
+  const [sessionMetrics, setSessionMetrics] = useState<SessionMetric[]>([]);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
+  const simCanvasRef = useRef<HTMLCanvasElement>(null);
+  const simDeskRef = useRef<SimulatedDesk | null>(null);
   const overlayRef = useRef<HTMLCanvasElement>(null);
   const flatRef = useRef<HTMLCanvasElement>(null);
+  const flatToOvRef = useRef<Mat3 | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const camGen = useRef(0);
   const quadRef = useRef(quad);
   const flatDimsRef = useRef(flatSize(sheet, landscape));
+  const voiceRef = useRef(voice);
+  const demoModeRef = useRef(demoMode);
+  const activeTagRef = useRef(activeTag);
+  const annotationsRef = useRef(annotations);
   const hoverRef = useRef<Point | null>(null);
   const settledRef = useRef<Settled[]>([]);
   const inkSeq = useRef(0);
+  const inFlightRef = useRef(false);
   const inkRef = useRef<InkStabilizer | null>(null);
   inkRef.current ??= new InkStabilizer({ settleMs: 1500 });
 
   quadRef.current = quad;
   flatDimsRef.current = flatSize(sheet, landscape);
+  voiceRef.current = voice;
+  demoModeRef.current = demoMode;
+  activeTagRef.current = activeTag;
+  annotationsRef.current = annotations;
   const flat = flatDimsRef.current;
   const convex = isConvex(quad);
 
@@ -291,7 +352,6 @@ export default function PaperWorkspace() {
           audio: false,
           video: id ? { deviceId: { exact: id }, ...size } : { facingMode: { ideal: "environment" }, ...size },
         });
-        // a newer start (or unmount) won the race — drop this stream
         if (gen !== camGen.current) {
           stream.getTracks().forEach((t) => t.stop());
           return;
@@ -319,6 +379,9 @@ export default function PaperWorkspace() {
     return () => {
       camGen.current++;
       stopCamera();
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
     };
   }, [startCamera, stopCamera]);
 
@@ -328,8 +391,11 @@ export default function PaperWorkspace() {
     if (!stage || !ov) return;
     const ro = new ResizeObserver(([entry]) => {
       const dpr = window.devicePixelRatio || 1;
-      ov.width = Math.round(entry.contentRect.width * dpr);
-      ov.height = Math.round(entry.contentRect.height * dpr);
+      const w = Math.round(entry.contentRect.width * dpr);
+      const h = Math.round(entry.contentRect.height * dpr);
+      ov.width = w;
+      ov.height = h;
+      setOverlaySize({ w, h });
     });
     ro.observe(stage);
     return () => ro.disconnect();
@@ -347,6 +413,136 @@ export default function PaperWorkspace() {
     const t = setTimeout(() => setAnnounce(""), 1200);
     return () => clearTimeout(t);
   }, [announce]);
+
+  const refreshPages = useCallback(async () => {
+    try {
+      const res = await fetch("/api/pages");
+      if (!res.ok) return;
+      const data = (await res.json()) as { pages: PageRecord[]; backend: "supabase" | "memory" };
+      setPages(data.pages ?? []);
+      setMemoryBackend(data.backend ?? "memory");
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const applyPageSnapshot = useCallback(
+    (snap: PageSnapshot) => {
+      setActiveTag(snap.page.tag);
+      localStorage.setItem(SHEET_STORAGE_KEY, snap.page.tag);
+      setEdges(snap.edges ?? []);
+      setMemoryBackend(snap.backend);
+
+      const restored: PaperAnnotation[] = snap.events.slice(-MAX_SETTLED).map((ev, idx) => ({
+        id: idx + 1,
+        box: ev.box,
+        ocr: {
+          transcription: ev.transcription,
+          detectedSymbol: null,
+          subject: ev.subject,
+          confidence: 1,
+          mocked: false,
+          latencyMs: 0,
+        },
+        action: ev.action,
+        createdAt: Date.parse(ev.createdAt) || Date.now(),
+        restored: true,
+      }));
+      inkSeq.current = restored.length;
+      settledRef.current = restored.map((a) => ({ box: a.box, n: a.id }));
+      setAnnotations(restored);
+      // Rebase so the camera treats the physical sheet now under the lens as baseline
+      // and highlights only newly added ink on top of restored notes.
+      inkRef.current!.reset();
+      void refreshPages();
+    },
+    [refreshPages],
+  );
+
+  const switchSheet = useCallback(
+    async (tag: string, title?: string) => {
+      setSwitchingSheet(true);
+      try {
+        const res = await fetch("/api/pages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ tag, title }),
+        });
+        if (!res.ok) return;
+        const snap = (await res.json()) as PageSnapshot;
+        applyPageSnapshot(snap);
+        setAnnounce(`Switched to sheet ${snap.page.tag}`);
+      } finally {
+        setSwitchingSheet(false);
+      }
+    },
+    [applyPageSnapshot],
+  );
+
+  useEffect(() => {
+    const initialTag = localStorage.getItem(SHEET_STORAGE_KEY) || "#P1";
+    void switchSheet(initialTag);
+  }, [switchSheet]);
+
+  const analyzeSettledInk = useCallback(async (flatImage: ImageData, box: Box, id: number) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
+    setAnalyzingBox(box);
+    try {
+      const { dataUrl, pixels } = cropFromImageData(flatImage, box);
+      const gestureHint = detectCropGesture(pixels);
+      const recentContext = annotationsRef.current.slice(-4).map((a) => a.ocr.transcription);
+
+      const res = await fetch("/api/analyze-ink", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          imageBase64: dataUrl,
+          mimeType: "image/png",
+          box,
+          sheetSize: { w: flatImage.width, h: flatImage.height },
+          gestureHint,
+          recentContext,
+          pageTag: activeTagRef.current,
+        }),
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as AnalyzeInkResponse;
+
+      if (data.switchedPage) {
+        applyPageSnapshot(data.switchedPage);
+        if (voiceRef.current && data.action.spoken) speakNudge(data.action.spoken);
+        return;
+      }
+
+      const next: PaperAnnotation = {
+        id,
+        box,
+        ocr: data.ocr,
+        action: data.action,
+        createdAt: Date.now(),
+        restored: false,
+      };
+      setAnnotations((prev) => [...prev, next].slice(-MAX_SETTLED));
+      setSessionMetrics((prev) => [
+        ...prev,
+        { latencyMs: data.totalMs, source: data.action.source, intent: data.action.intent },
+      ]);
+      if (data.newEdges?.length) {
+        setEdges((prev) => {
+          const seen = new Set(prev.map((e) => e.id));
+          return [...data.newEdges.filter((e) => !seen.has(e.id)), ...prev];
+        });
+      }
+      void refreshPages();
+      if (voiceRef.current && data.action.spoken) speakNudge(data.action.spoken);
+    } catch (err) {
+      console.warn("[PaperWorkspace] analyze-ink failed:", (err as Error).message);
+    } finally {
+      inFlightRef.current = false;
+      setAnalyzingBox(null);
+    }
+  }, [applyPageSnapshot, refreshPages]);
 
   useEffect(() => {
     const work = document.createElement("canvas");
@@ -366,15 +562,41 @@ export default function PaperWorkspace() {
 
     const loop = (t: number) => {
       raf = requestAnimationFrame(loop);
-      const v = videoRef.current;
       const ov = overlayRef.current;
       const fc = flatRef.current;
-      if (!v || !ov || !fc || v.readyState < 2 || !v.videoWidth) return;
+      if (!ov || !fc) return;
+
+      let source: CanvasImageSource;
+      let srcW: number;
+      let srcH: number;
+
+      if (demoModeRef.current) {
+        simDeskRef.current ??= new SimulatedDesk();
+        simDeskRef.current.setSheetTag(activeTagRef.current);
+        const deskCanvas = simDeskRef.current.render(t);
+        const sc = simCanvasRef.current;
+        if (sc) {
+          if (sc.width !== SIM_W || sc.height !== SIM_H) {
+            sc.width = SIM_W;
+            sc.height = SIM_H;
+          }
+          sc.getContext("2d")!.drawImage(deskCanvas, 0, 0);
+        }
+        source = deskCanvas;
+        srcW = SIM_W;
+        srcH = SIM_H;
+      } else {
+        const v = videoRef.current;
+        if (!v || v.readyState < 2 || !v.videoWidth) return;
+        source = v;
+        srcW = v.videoWidth;
+        srcH = v.videoHeight;
+      }
       const t0 = performance.now();
 
-      const scale = Math.min(1, WORK_MAX / v.videoWidth);
-      const ww = Math.round(v.videoWidth * scale);
-      const wh = Math.round(v.videoHeight * scale);
+      const scale = Math.min(1, WORK_MAX / srcW);
+      const ww = Math.round(srcW * scale);
+      const wh = Math.round(srcH * scale);
       if (work.width !== ww || work.height !== wh) {
         work.width = ww;
         work.height = wh;
@@ -402,6 +624,7 @@ export default function PaperWorkspace() {
         setH(camToFlat);
         inkRef.current!.reset();
         settledRef.current = [];
+        setAnnotations([]);
         pending = [];
       }
 
@@ -410,11 +633,12 @@ export default function PaperWorkspace() {
       const quadOv = q.map((p) => ({ x: p.x * ov.width, y: p.y * ov.height })) as Quad;
 
       if (!flatToCam || !camToFlat) {
-        drawCameraOverlay(octx, quadOv, null, fw, fh, dpr, []);
+        flatToOvRef.current = null;
+        drawCameraOverlay(octx, quadOv, null, fw, fh, dpr, [], true);
         return;
       }
 
-      wctx.drawImage(v, 0, 0, ww, wh);
+      wctx.drawImage(source, 0, 0, ww, wh);
       const frame = wctx.getImageData(0, 0, ww, wh);
       const fctx = fc.getContext("2d")!;
       const tw = performance.now();
@@ -428,7 +652,11 @@ export default function PaperWorkspace() {
         stableMs = r.stableMs;
         pending = r.status === "pending" || r.status === "moving" ? (r.diff?.boxes ?? []) : [];
         if (r.settled?.bbox) {
-          settledRef.current = [...settledRef.current, { box: r.settled.bbox, n: ++inkSeq.current }].slice(-MAX_SETTLED);
+          const id = ++inkSeq.current;
+          settledRef.current = [...settledRef.current, { box: r.settled.bbox, n: id }].slice(-MAX_SETTLED);
+          // Snapshot clean flat pixels before drawFlatOverlay paints boxes onto fc.
+          const snap = new ImageData(new Uint8ClampedArray(flatImg.data), flatImg.width, flatImg.height);
+          void analyzeSettledInk(snap, r.settled.bbox, id);
         }
       }
 
@@ -436,9 +664,9 @@ export default function PaperWorkspace() {
       const hoverFlat = hov ? transformPoint(camToFlat, { x: hov.x * ww, y: hov.y * wh }) : null;
       drawFlatOverlay(fctx, pending, settledRef.current, hoverFlat);
 
-      // flat px → work px → overlay px
       const toOv = mul3([ov.width / ww, 0, 0, 0, ov.height / wh, 0, 0, 0, 1], flatToCam);
-      drawCameraOverlay(octx, quadOv, toOv, fw, fh, dpr, settledRef.current);
+      flatToOvRef.current = toOv;
+      drawCameraOverlay(octx, quadOv, toOv, fw, fh, dpr, settledRef.current, annotationsRef.current.length === 0);
 
       const dt = lastT ? t - lastT : 16;
       lastT = t;
@@ -451,7 +679,7 @@ export default function PaperWorkspace() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [analyzeSettledInk]);
 
   const toNorm = (e: { clientX: number; clientY: number }): Point => {
     const r = stageRef.current!.getBoundingClientRect();
@@ -483,6 +711,42 @@ export default function PaperWorkspace() {
     inkRef.current!.reset();
     settledRef.current = [];
     inkSeq.current = 0;
+    setAnnotations([]);
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+  };
+
+  const toggleDemoMode = (next?: boolean) => {
+    const enable = next ?? !demoMode;
+    setDemoMode(enable);
+    if (enable) {
+      camGen.current++;
+      stopCamera();
+      setSheet("a4");
+      setLandscape(false);
+      setVideoAspect(SIM_W / SIM_H);
+      setQuad(SIM_QUAD);
+      setAnnounce("Simulated Desk Mode enabled");
+    } else {
+      void startCamera(deviceId || undefined);
+      setAnnounce("Live camera mode enabled");
+    }
+  };
+
+  const triggerDemoStroke = (preset: DemoStrokePreset) => {
+    simDeskRef.current ??= new SimulatedDesk();
+    simDeskRef.current.addStroke(preset, performance.now());
+  };
+
+  const clearDemoDesk = () => {
+    simDeskRef.current?.clearStrokes();
+    resetInk();
+  };
+
+  const dismissAnnotation = (id: number) => {
+    setAnnotations((prev) => prev.filter((a) => a.id !== id));
+    settledRef.current = settledRef.current.filter((s) => s.n !== id);
   };
 
   const btn =
@@ -492,9 +756,17 @@ export default function PaperWorkspace() {
   return (
     <main className="flex min-h-dvh flex-col">
       <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line px-4">
-        <div className="flex items-baseline gap-3">
+        <div className="flex items-center gap-3">
           <span className="text-sm font-semibold tracking-tight">Folio</span>
-          <span className="hidden font-mono text-[11px] text-muted sm:inline">spatial core</span>
+          <button
+            type="button"
+            className="flex h-6 items-center gap-1.5 rounded border border-line bg-panel px-2 font-mono text-[11px] hover:bg-fg/5"
+            onClick={() => setMemoryOpen((o) => !o)}
+          >
+            <span className="font-semibold">{activeTag}</span>
+            <span className="text-muted">·</span>
+            <span className="text-muted">Memory{edges.length > 0 ? ` (${edges.length})` : ""}</span>
+          </button>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           {devices.length > 1 && (
@@ -522,6 +794,36 @@ export default function PaperWorkspace() {
           </select>
           <button type="button" className={btn} aria-pressed={landscape} onClick={() => setLandscape((l) => !l)}>
             Landscape
+          </button>
+          <button
+            type="button"
+            className={btn}
+            aria-pressed={voice}
+            onClick={() => {
+              setVoice((v) => {
+                if (v && typeof window !== "undefined" && "speechSynthesis" in window) {
+                  window.speechSynthesis.cancel();
+                }
+                return !v;
+              });
+            }}
+          >
+            Voice
+          </button>
+          <button
+            type="button"
+            className={btn}
+            aria-pressed={demoMode}
+            onClick={() => toggleDemoMode()}
+          >
+            Demo Desk
+          </button>
+          <button
+            type="button"
+            className={btn}
+            onClick={() => setBenchmarkOpen(true)}
+          >
+            Metrics
           </button>
           <span className="mx-1 h-4 w-px bg-line" />
           <button
@@ -553,15 +855,23 @@ export default function PaperWorkspace() {
           >
             <video
               ref={videoRef}
-              className="absolute inset-0 h-full w-full object-fill"
+              className={`absolute inset-0 h-full w-full object-fill ${demoMode ? "hidden" : ""}`}
               playsInline
               muted
               onLoadedMetadata={(e) => {
                 const v = e.currentTarget;
-                if (v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight);
+                if (!demoMode && v.videoWidth && v.videoHeight) setVideoAspect(v.videoWidth / v.videoHeight);
               }}
             />
+            {demoMode && <canvas ref={simCanvasRef} className="absolute inset-0 h-full w-full object-fill" />}
             <canvas ref={overlayRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+            <ArOverlayLayer
+              flatToOvRef={flatToOvRef}
+              flatSize={flat}
+              overlaySize={overlaySize}
+              annotations={annotations}
+              analyzingBox={analyzingBox}
+            />
 
             {quad.map((p, i) => (
               <button
@@ -595,27 +905,64 @@ export default function PaperWorkspace() {
               </button>
             ))}
 
-            {cam.state !== "live" && (
+            {!demoMode && cam.state !== "live" && (
               <div className="absolute inset-0 grid place-items-center bg-black/80 p-6 text-center text-sm text-white">
                 <div className="flex max-w-xs flex-col items-center gap-3">
                   {cam.state === "starting" && <p className="text-white/70">Waiting for camera…</p>}
                   {cam.state === "denied" && (
-                    <p>Camera access is blocked. Allow it from the address bar, then retry.</p>
+                    <p>Camera access is blocked. Allow it from the address bar, or test without a camera.</p>
                   )}
                   {cam.state === "error" && <p>{cam.msg}</p>}
-                  {cam.state !== "starting" && (
+                  <div className="flex items-center gap-2">
+                    {cam.state !== "starting" && (
+                      <button
+                        type="button"
+                        className="h-7 rounded-md border border-white/30 px-3 text-xs hover:bg-white/10"
+                        onClick={() => startCamera(deviceId || undefined)}
+                      >
+                        Retry
+                      </button>
+                    )}
                     <button
                       type="button"
-                      className="h-7 rounded-md border border-white/30 px-3 text-xs hover:bg-white/10"
-                      onClick={() => startCamera(deviceId || undefined)}
+                      className="h-7 rounded-md bg-white px-3 text-xs font-medium text-black hover:bg-white/90"
+                      onClick={() => toggleDemoMode(true)}
                     >
-                      Retry
+                      Simulated Desk Mode
                     </button>
-                  )}
+                  </div>
                 </div>
               </div>
             )}
           </div>
+
+          {demoMode && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line bg-panel px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="mr-1 font-mono text-[10px] uppercase tracking-wider text-muted">
+                  Simulated ink:
+                </span>
+                {DEMO_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={preset.hint}
+                    onClick={() => triggerDemoStroke(preset)}
+                    className="h-7 rounded border border-line bg-bg px-2.5 font-mono text-[11px] hover:border-fg"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={clearDemoDesk}
+                className="h-7 rounded border border-line px-2.5 font-mono text-[11px] text-muted hover:text-fg"
+              >
+                Clear sheet
+              </button>
+            </div>
+          )}
 
           <p className="text-xs text-muted">
             {placing !== null ? (
@@ -626,7 +973,11 @@ export default function PaperWorkspace() {
             ) : !convex ? (
               <span className="text-fg">Corners are crossed or collinear — drag them back into a clockwise quad.</span>
             ) : (
-              <>Drag the four handles onto the sheet&apos;s corners, or use Tap corners. Calibration is saved locally.</>
+              <>
+                Write on <span className="font-mono text-fg">{activeTag}</span> and pause 1.5s. End with{" "}
+                <span className="font-mono text-fg">?</span> for a hint, <span className="font-mono text-fg">~</span>{" "}
+                to simulate, or write <span className="font-mono text-fg">#P2</span> to switch sheets.
+              </>
             )}
           </p>
         </section>
@@ -635,7 +986,7 @@ export default function PaperWorkspace() {
           <figure className="flex flex-col gap-2">
             <div
               className="relative mx-auto w-full overflow-hidden rounded-md border border-line bg-white"
-              style={{ aspectRatio: `${flat.w} / ${flat.h}`, maxWidth: landscape ? undefined : 340 }}
+              style={{ aspectRatio: `${flat.w} / ${flat.h}`, maxWidth: landscape ? undefined : 320 }}
             >
               <canvas ref={flatRef} className="absolute inset-0 h-full w-full" />
             </div>
@@ -650,13 +1001,13 @@ export default function PaperWorkspace() {
           <dl className="grid grid-cols-3 border-y border-line font-mono text-[11px]">
             {[
               ["fps", stats.fps.toFixed(0)],
-              ["frame", `${stats.frameMs.toFixed(1)}ms`],
               ["warp", `${stats.warpMs.toFixed(1)}ms`],
-              ["ink", stats.ink],
+              ["ink", analyzingBox ? "reading" : stats.ink],
               ["settle", stats.ink === "pending" ? `${(stats.stableMs / 1000).toFixed(1)}s` : "—"],
               ["marks", `${stats.settled}`],
+              ["active", `${annotations.length}`],
             ].map(([k, v], i) => (
-              <div key={k} className={`flex flex-col gap-0.5 py-2.5 ${i % 3 ? "pl-3" : ""} ${i < 3 ? "border-b border-line" : ""}`}>
+              <div key={k} className={`flex flex-col gap-0.5 py-2 ${i % 3 ? "pl-3" : ""} ${i < 3 ? "border-b border-line" : ""}`}>
                 <dt className="text-muted">{k}</dt>
                 <dd className="tabular-nums">{v}</dd>
               </div>
@@ -664,9 +1015,64 @@ export default function PaperWorkspace() {
           </dl>
 
           <div className="flex flex-col gap-2">
-            <h2 className="font-mono text-[11px] text-muted">H · camera → sheet</h2>
+            <div className="flex items-center justify-between font-mono text-[11px] text-muted">
+              <span>projected actions</span>
+              {annotations.length > 0 && (
+                <button type="button" className="hover:text-fg" onClick={resetInk}>
+                  clear
+                </button>
+              )}
+            </div>
+
+            {annotations.length === 0 ? (
+              <p className="rounded-md border border-dashed border-line px-3 py-4 text-xs text-muted">
+                Settled ink crops will be read via Gemini Flash and projected onto the paper margin.
+              </p>
+            ) : (
+              <ul className="flex flex-col gap-2">
+                {[...annotations].reverse().map((ann) => (
+                  <li key={ann.id} className="rounded-md border border-line bg-panel p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-[10px] uppercase tracking-wider text-muted">
+                        {ann.restored ? "PAST" : "NEW"} · #{ann.id} · {ann.action.intent.replace("_", " ")}
+                      </span>
+                      <div className="flex items-center gap-2 font-mono text-[10px] text-muted">
+                        <span>{ann.action.latencyMs}ms</span>
+                        <button
+                          type="button"
+                          className="hover:text-fg"
+                          aria-label="Speak note"
+                          onClick={() => speakNudge(ann.action.spoken)}
+                        >
+                          speak
+                        </button>
+                        <button
+                          type="button"
+                          className="hover:text-fg"
+                          aria-label="Dismiss annotation"
+                          onClick={() => dismissAnnotation(ann.id)}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    </div>
+                    <p className="mt-1 font-medium text-fg">{ann.action.title}</p>
+                    <p className="mt-0.5 text-muted">{ann.action.body}</p>
+                    <p className="mt-1.5 truncate font-mono text-[10px] text-muted">
+                      “{ann.ocr.transcription}” · {ann.action.source.replace("_", " ")}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <details className="border-t border-line pt-3">
+            <summary className="cursor-pointer font-mono text-[11px] text-muted hover:text-fg">
+              H · camera → sheet
+            </summary>
             {H ? (
-              <div className="grid grid-cols-3 gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
+              <div className="mt-2 grid grid-cols-3 gap-x-3 gap-y-1 font-mono text-[11px] tabular-nums">
                 {H.map((v, i) => (
                   <span key={i} className="truncate text-right">
                     {Math.abs(v) < 1e-3 && v !== 0 ? v.toExponential(2) : v.toFixed(4)}
@@ -674,11 +1080,28 @@ export default function PaperWorkspace() {
                 ))}
               </div>
             ) : (
-              <p className="font-mono text-[11px] text-muted">no valid solution</p>
+              <p className="mt-2 font-mono text-[11px] text-muted">no valid solution</p>
             )}
-          </div>
+          </details>
         </aside>
       </div>
+
+      <MemorySidebar
+        open={memoryOpen}
+        onClose={() => setMemoryOpen(false)}
+        activeTag={activeTag}
+        pages={pages}
+        edges={edges}
+        backend={memoryBackend}
+        switching={switchingSheet}
+        onSwitchSheet={switchSheet}
+      />
+
+      <BenchmarkModal
+        open={benchmarkOpen}
+        onClose={() => setBenchmarkOpen(false)}
+        sessionMetrics={sessionMetrics}
+      />
 
       <div aria-live="polite" className="sr-only">
         {announce}
