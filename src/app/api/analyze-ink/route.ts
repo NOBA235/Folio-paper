@@ -17,6 +17,7 @@ export interface AnalyzeInkRequest {
   box: Box;
   sheetSize: { w: number; h: number };
   gestureHint?: GestureTag | null;
+  demoTextHint?: string | null;
   recentContext?: string[];
   pageTag?: string;
 }
@@ -45,7 +46,8 @@ export async function POST(req: Request) {
   }
 
   const hint: GestureTag | null = body.gestureHint === "?" || body.gestureHint === "~" ? body.gestureHint : null;
-  const ocr = await readHandwriting(body.imageBase64, body.mimeType ?? "image/png", hint);
+  const demoHint = typeof body.demoTextHint === "string" ? body.demoTextHint.slice(0, 120) : null;
+  const ocr = await readHandwriting(body.imageBase64, body.mimeType ?? "image/png", hint, demoHint);
   const gesture = resolveGestureTag(ocr.transcription, ocr.detectedSymbol ?? hint);
   const detectedPageTag = extractPageTag(ocr.transcription);
 

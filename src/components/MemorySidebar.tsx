@@ -14,6 +14,130 @@ interface MemorySidebarProps {
   onSwitchSheet: (tag: string, title?: string) => Promise<void>;
 }
 
+function ConceptGraph({
+  pages,
+  edges,
+  activeTag,
+  onSelect,
+}: {
+  pages: PageRecord[];
+  edges: ConceptEdgeRecord[];
+  activeTag: string;
+  onSelect: (tag: string) => void;
+}) {
+  if (pages.length === 0) return null;
+
+  const W = 320;
+  const H = 148;
+  const cx = W / 2;
+  const cy = H / 2;
+  const rx = pages.length <= 2 ? 78 : 108;
+  const ry = pages.length <= 2 ? 0 : 46;
+
+  const nodes = pages.slice(0, 8).map((p, i, arr) => {
+    const angle = arr.length === 1 ? 0 : (i / arr.length) * Math.PI * 2 - Math.PI / 2;
+    const x = arr.length === 1 ? cx : arr.length === 2 ? cx + (i === 0 ? -rx : rx) : cx + Math.cos(angle) * rx;
+    const y = arr.length <= 2 ? cy : cy + Math.sin(angle) * ry;
+    return { ...p, x, y };
+  });
+
+  const byTag = new Map(nodes.map((n) => [n.tag, n]));
+
+  return (
+    <div className="overflow-hidden rounded-md border border-line bg-panel">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        role="img"
+        aria-label="Concept graph linking recognized physical sheets"
+        className="block h-36 w-full"
+      >
+        {edges.map((ed) => {
+          const a = byTag.get(ed.sourcePageTag);
+          const b = byTag.get(ed.targetPageTag);
+          if (!a || !b) return null;
+          const mx = (a.x + b.x) / 2;
+          const my = (a.y + b.y) / 2;
+          return (
+            <g key={ed.id}>
+              <line
+                x1={a.x}
+                y1={a.y}
+                x2={b.x}
+                y2={b.y}
+                stroke="currentColor"
+                strokeOpacity={0.35}
+                strokeWidth={1.2}
+                strokeDasharray="3 3"
+              />
+              <rect
+                x={mx - 34}
+                y={my - 8}
+                width={68}
+                height={15}
+                rx={3}
+                fill="var(--bg)"
+                stroke="var(--line)"
+                strokeWidth={0.8}
+              />
+              <text
+                x={mx}
+                y={my + 2.5}
+                textAnchor="middle"
+                fontSize={8}
+                fontFamily="var(--font-mono)"
+                fill="var(--muted)"
+              >
+                {ed.concept.slice(0, 12)}
+              </text>
+            </g>
+          );
+        })}
+
+        {nodes.map((n) => {
+          const active = n.tag === activeTag;
+          return (
+            <g
+              key={n.id}
+              onClick={() => onSelect(n.tag)}
+              className="cursor-pointer"
+              role="button"
+              tabIndex={0}
+              aria-label={`Open sheet ${n.tag}`}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  onSelect(n.tag);
+                }
+              }}
+            >
+              <circle
+                cx={n.x}
+                cy={n.y}
+                r={19}
+                fill={active ? "var(--fg)" : "var(--bg)"}
+                stroke="var(--fg)"
+                strokeWidth={active ? 1.6 : 1}
+                strokeOpacity={active ? 1 : 0.45}
+              />
+              <text
+                x={n.x}
+                y={n.y + 3.5}
+                textAnchor="middle"
+                fontSize={10}
+                fontWeight={600}
+                fontFamily="var(--font-mono)"
+                fill={active ? "var(--bg)" : "var(--fg)"}
+              >
+                {n.tag}
+              </text>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export default function MemorySidebar({
   open,
   onClose,
@@ -92,7 +216,7 @@ export default function MemorySidebar({
                 aria-label="Sheet tag"
                 value={tagInput}
                 onChange={(e) => setTagInput(e.target.value)}
-                className="h-8 w-24 rounded-md border border-line bg-panel px-2.5 font-mono text-xs uppercase placeholder:text-muted/60 focus:border-fg focus:outline-none"
+                className="h-9 w-24 rounded-md border border-line bg-panel px-2.5 font-mono text-sm uppercase placeholder:text-muted/60 focus:border-fg focus:outline-none sm:h-8 sm:text-xs"
               />
               <input
                 type="text"
@@ -100,13 +224,13 @@ export default function MemorySidebar({
                 aria-label="Sheet title"
                 value={titleInput}
                 onChange={(e) => setTitleInput(e.target.value)}
-                className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-xs placeholder:text-muted/60 focus:border-fg focus:outline-none"
+                className="h-9 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-sm placeholder:text-muted/60 focus:border-fg focus:outline-none sm:h-8 sm:text-xs"
               />
             </div>
             <button
               type="submit"
               disabled={switching || !tagInput.trim()}
-              className="h-8 rounded-md bg-fg px-3 text-xs font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-40"
+              className="h-9 rounded-md bg-fg px-3 text-xs font-medium text-bg transition-opacity hover:opacity-90 disabled:opacity-40 sm:h-8"
             >
               {switching ? "Switching…" : "Claim / Switch Sheet"}
             </button>
@@ -161,9 +285,15 @@ export default function MemorySidebar({
 
         <section className="flex flex-col gap-2">
           <div className="flex items-center justify-between font-mono text-[11px] text-muted">
-            <span>linked concepts · {activeTag}</span>
-            <span>{edges.length}</span>
+            <span>concept graph · {activeTag}</span>
+            <span>{edges.length} {edges.length === 1 ? "link" : "links"}</span>
           </div>
+          <ConceptGraph
+            pages={pages}
+            edges={edges}
+            activeTag={activeTag}
+            onSelect={(tag) => void onSwitchSheet(tag)}
+          />
           {edges.length === 0 ? (
             <p className="rounded-md border border-dashed border-line px-3 py-3 text-xs text-muted">
               Related notes across sheets will appear here automatically via vector similarity.
@@ -205,12 +335,12 @@ export default function MemorySidebar({
               placeholder="Search concepts across sheets…"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              className="h-8 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-xs placeholder:text-muted/60 focus:border-fg focus:outline-none"
+              className="h-9 min-w-0 flex-1 rounded-md border border-line bg-panel px-2.5 text-sm placeholder:text-muted/60 focus:border-fg focus:outline-none sm:h-8 sm:text-xs"
             />
             <button
               type="submit"
               disabled={searching}
-              className="h-8 rounded-md border border-line bg-panel px-2.5 text-xs hover:bg-fg/5"
+              className="h-9 rounded-md border border-line bg-panel px-3 text-xs hover:bg-fg/5 sm:h-8 sm:px-2.5"
             >
               {searching ? "…" : "Find"}
             </button>

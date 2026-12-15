@@ -78,7 +78,7 @@ export default function BenchmarkModal({ open, onClose, sessionMetrics }: Benchm
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();
       }}
-      className="m-auto w-full max-w-2xl rounded-lg border border-line bg-bg p-0 text-fg shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs"
+      className="m-auto max-h-[90dvh] w-[calc(100%-1.5rem)] max-w-2xl overflow-y-auto rounded-lg border border-line bg-bg p-0 text-fg shadow-2xl backdrop:bg-black/60 backdrop:backdrop-blur-xs"
     >
       <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
         <div>
@@ -96,8 +96,8 @@ export default function BenchmarkModal({ open, onClose, sessionMetrics }: Benchm
         </button>
       </div>
 
-      <div className="flex flex-col gap-5 p-5">
-        <div className="grid grid-cols-3 gap-3">
+      <div className="flex flex-col gap-5 p-4 sm:p-5">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 sm:gap-3">
           {[
             ["3.1× faster", "vs cloud fallback (168ms p50)"],
             ["+19.3 pts", "intent accuracy over base 3B"],
@@ -156,7 +156,7 @@ export default function BenchmarkModal({ open, onClose, sessionMetrics }: Benchm
             {EVAL_ROWS.map((row) => {
               const pct = Math.round((row.p50Ms / 560) * 100);
               return (
-                <div key={row.model} className="grid grid-cols-[140px_minmax(0,1fr)_54px] items-center gap-3 text-xs">
+                <div key={row.model} className="grid grid-cols-[110px_minmax(0,1fr)_48px] items-center gap-2.5 text-xs sm:grid-cols-[140px_minmax(0,1fr)_54px] sm:gap-3">
                   <span className="truncate text-muted">{row.model}</span>
                   <div className="h-2 overflow-hidden rounded-full bg-line">
                     <div

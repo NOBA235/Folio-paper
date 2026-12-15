@@ -24,12 +24,13 @@ export async function readHandwriting(
   imageBase64: string,
   mimeType = "image/png",
   gestureHint: GestureTag | null = null,
+  demoTextHint?: string | null,
 ): Promise<OcrResult> {
   const t0 = performance.now();
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {
-    return mockOcr(gestureHint, performance.now() - t0);
+    return mockOcr(gestureHint, performance.now() - t0, demoTextHint);
   }
 
   const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "");
@@ -76,22 +77,36 @@ export async function readHandwriting(
     };
   } catch (err) {
     console.warn("[visionClient] falling back after error:", (err as Error).message);
-    return mockOcr(gestureHint, performance.now() - t0);
+    return mockOcr(gestureHint, performance.now() - t0, demoTextHint);
   }
 }
 
-function mockOcr(gestureHint: GestureTag | null, elapsed: number): OcrResult {
+function mockOcr(gestureHint: GestureTag | null, elapsed: number, demoTextHint?: string | null): OcrResult {
+  const hinted = demoTextHint?.trim();
   const transcription =
-    gestureHint === "~"
+    hinted ||
+    (gestureHint === "~"
       ? "y = A sin(ωx + φ) ~"
       : gestureHint === "?"
         ? "d/dx [sin(x^2)] = ?"
-        : "F = -kx (Hooke's law)";
+        : "F = -kx (Hooke's law)");
+  const sym: GestureTag | null = transcription.endsWith("~")
+    ? "~"
+    : transcription.endsWith("?")
+      ? "?"
+      : gestureHint;
+  const subject = /sin|wave|ω/i.test(transcription)
+    ? "waves"
+    : /d\/dx|deriv/i.test(transcription)
+      ? "calculus"
+      : /kx|spring/i.test(transcription)
+        ? "physics"
+        : "notes";
   return {
     transcription,
-    detectedSymbol: gestureHint,
-    subject: gestureHint === "~" ? "waves" : gestureHint === "?" ? "calculus" : "physics",
-    confidence: 0.6,
+    detectedSymbol: sym,
+    subject,
+    confidence: 0.72,
     mocked: true,
     latencyMs: Math.round(elapsed),
   };

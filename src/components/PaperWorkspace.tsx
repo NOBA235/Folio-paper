@@ -263,6 +263,7 @@ export default function PaperWorkspace() {
   const [sheet, setSheet] = useState<Sheet>("a4");
   const [landscape, setLandscape] = useState(false);
   const [voice, setVoice] = useState(true);
+  const speechUnlockedRef = useRef(false);
   const [loaded, setLoaded] = useState(false);
   const [cam, setCam] = useState<Cam>({ state: "starting" });
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -305,6 +306,8 @@ export default function PaperWorkspace() {
   const settledRef = useRef<Settled[]>([]);
   const inkSeq = useRef(0);
   const inFlightRef = useRef(false);
+  const demoHintRef = useRef<string | null>(null);
+  const drawingDemoRef = useRef(false);
   const inkRef = useRef<InkStabilizer | null>(null);
   inkRef.current ??= new InkStabilizer({ settleMs: 1500 });
 
@@ -409,6 +412,24 @@ export default function PaperWorkspace() {
   }, [placing]);
 
   useEffect(() => {
+    const unlock = () => {
+      if (speechUnlockedRef.current) return;
+      speechUnlockedRef.current = true;
+      if (typeof window !== "undefined" && "speechSynthesis" in window) {
+        try {
+          const u = new SpeechSynthesisUtterance("");
+          u.volume = 0;
+          window.speechSynthesis.speak(u);
+        } catch {
+          // Ignore
+        }
+      }
+    };
+    window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+    return () => window.removeEventListener("pointerdown", unlock);
+  }, []);
+
+  useEffect(() => {
     if (!announce) return;
     const t = setTimeout(() => setAnnounce(""), 1200);
     return () => clearTimeout(t);
@@ -491,6 +512,8 @@ export default function PaperWorkspace() {
     try {
       const { dataUrl, pixels } = cropFromImageData(flatImage, box);
       const gestureHint = detectCropGesture(pixels);
+      const demoTextHint = demoModeRef.current ? demoHintRef.current : null;
+      demoHintRef.current = null;
       const recentContext = annotationsRef.current.slice(-4).map((a) => a.ocr.transcription);
 
       const res = await fetch("/api/analyze-ink", {
@@ -502,6 +525,7 @@ export default function PaperWorkspace() {
           box,
           sheetSize: { w: flatImage.width, h: flatImage.height },
           gestureHint,
+          demoTextHint,
           recentContext,
           pageTag: activeTagRef.current,
         }),
@@ -736,10 +760,12 @@ export default function PaperWorkspace() {
 
   const triggerDemoStroke = (preset: DemoStrokePreset) => {
     simDeskRef.current ??= new SimulatedDesk();
+    demoHintRef.current = preset.text;
     simDeskRef.current.addStroke(preset, performance.now());
   };
 
   const clearDemoDesk = () => {
+    demoHintRef.current = null;
     simDeskRef.current?.clearStrokes();
     resetInk();
   };
@@ -750,17 +776,17 @@ export default function PaperWorkspace() {
   };
 
   const btn =
-    "h-7 rounded-md border border-line bg-panel px-2.5 text-xs font-medium transition-colors hover:bg-fg/5 disabled:opacity-40 aria-pressed:bg-fg aria-pressed:text-bg";
-  const field = "h-7 rounded-md border border-line bg-panel px-2 text-xs";
+    "h-8 sm:h-7 shrink-0 rounded-md border border-line bg-panel px-2.5 text-xs font-medium transition-colors hover:bg-fg/5 disabled:opacity-40 aria-pressed:bg-fg aria-pressed:text-bg";
+  const field = "h-8 sm:h-7 shrink-0 rounded-md border border-line bg-panel px-2 text-xs";
 
   return (
-    <main className="flex min-h-dvh flex-col">
-      <header className="flex h-12 shrink-0 items-center justify-between gap-4 border-b border-line px-4">
-        <div className="flex items-center gap-3">
+    <main className="flex min-h-dvh flex-col overflow-x-hidden">
+      <header className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-3 py-2 sm:px-4">
+        <div className="flex items-center gap-2.5">
           <span className="text-sm font-semibold tracking-tight">Folio</span>
           <button
             type="button"
-            className="flex h-6 items-center gap-1.5 rounded border border-line bg-panel px-2 font-mono text-[11px] hover:bg-fg/5"
+            className="flex h-7 items-center gap-1.5 rounded border border-line bg-panel px-2 font-mono text-[11px] hover:bg-fg/5 sm:h-6"
             onClick={() => setMemoryOpen((o) => !o)}
           >
             <span className="font-semibold">{activeTag}</span>
@@ -768,11 +794,11 @@ export default function PaperWorkspace() {
             <span className="text-muted">Memory{edges.length > 0 ? ` (${edges.length})` : ""}</span>
           </button>
         </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
+        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:justify-end sm:overflow-visible sm:pb-0">
           {devices.length > 1 && (
             <select
               aria-label="Camera"
-              className={`${field} max-w-44`}
+              className={`${field} max-w-36 sm:max-w-44`}
               value={deviceId}
               onChange={(e) => startCamera(e.target.value)}
             >
@@ -825,7 +851,7 @@ export default function PaperWorkspace() {
           >
             Metrics
           </button>
-          <span className="mx-1 h-4 w-px bg-line" />
+          <span className="mx-0.5 hidden h-4 w-px bg-line sm:inline-block" />
           <button
             type="button"
             className={btn}
@@ -844,13 +870,38 @@ export default function PaperWorkspace() {
       </header>
 
       <div className="grid flex-1 lg:grid-cols-[minmax(0,1fr)_380px]">
-        <section className="flex min-w-0 flex-col gap-3 border-line p-4 lg:border-r">
+        <section className="flex min-w-0 flex-col gap-3 border-b border-line p-3 sm:p-4 lg:border-b-0 lg:border-r">
           <div
             ref={stageRef}
-            className={`relative w-full overflow-hidden rounded-lg border border-line bg-black ${placing !== null ? "cursor-crosshair" : ""}`}
+            className={`relative w-full overflow-hidden rounded-lg border border-line bg-black ${
+              placing !== null || demoMode ? "cursor-crosshair" : ""
+            } ${demoMode ? "touch-none select-none" : ""}`}
             style={{ aspectRatio: videoAspect }}
             onClick={onStageClick}
-            onPointerMove={(e) => (hoverRef.current = toNorm(e))}
+            onPointerDown={(e) => {
+              if (!demoMode || placing !== null || e.button !== 0) return;
+              if ((e.target as HTMLElement).closest("button")) return;
+              simDeskRef.current ??= new SimulatedDesk();
+              if (simDeskRef.current.beginFreehand(toNorm(e))) {
+                demoHintRef.current = null;
+                drawingDemoRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+              }
+            }}
+            onPointerMove={(e) => {
+              const p = toNorm(e);
+              hoverRef.current = p;
+              if (drawingDemoRef.current) simDeskRef.current?.extendFreehand(p);
+            }}
+            onPointerUp={() => {
+              if (!drawingDemoRef.current) return;
+              drawingDemoRef.current = false;
+              simDeskRef.current?.endFreehand();
+            }}
+            onPointerCancel={() => {
+              drawingDemoRef.current = false;
+              simDeskRef.current?.endFreehand();
+            }}
             onPointerLeave={() => (hoverRef.current = null)}
           >
             <video
@@ -878,7 +929,7 @@ export default function PaperWorkspace() {
                 key={i}
                 type="button"
                 aria-label={`${CORNERS[i]} corner handle. Use arrow keys to move, Shift for larger steps.`}
-                className={`group absolute -translate-x-1/2 -translate-y-1/2 touch-none select-none rounded-full p-2 outline-none ${
+                className={`group absolute -translate-x-1/2 -translate-y-1/2 touch-none select-none rounded-full p-3 outline-none sm:p-2 ${
                   dragging === i ? "cursor-grabbing" : "cursor-grab"
                 }`}
                 style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%`, WebkitUserSelect: "none" }}
@@ -972,6 +1023,11 @@ export default function PaperWorkspace() {
               </>
             ) : !convex ? (
               <span className="text-fg">Corners are crossed or collinear — drag them back into a clockwise quad.</span>
+            ) : demoMode ? (
+              <>
+                Draw directly on the tilted notebook with your mouse/stylus or click a preset above. Pause 1.5s to
+                trigger OCR + AR projection.
+              </>
             ) : (
               <>
                 Write on <span className="font-mono text-fg">{activeTag}</span> and pause 1.5s. End with{" "}
@@ -982,7 +1038,7 @@ export default function PaperWorkspace() {
           </p>
         </section>
 
-        <aside className="flex flex-col gap-5 p-4">
+        <aside className="flex flex-col gap-5 p-3 sm:p-4">
           <figure className="flex flex-col gap-2">
             <div
               className="relative mx-auto w-full overflow-hidden rounded-md border border-line bg-white"

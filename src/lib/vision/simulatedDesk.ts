@@ -77,6 +77,8 @@ export class SimulatedDesk {
   private quadPx: Quad;
   private cachedOut: ImageData;
   private strokes: ActiveDemoStroke[] = [];
+  private freehand: Point[][] = [];
+  private drawing = false;
   private sheetTag = "#P1";
   private dirty = true;
 
@@ -113,7 +115,40 @@ export class SimulatedDesk {
 
   clearStrokes() {
     this.strokes = [];
+    this.freehand = [];
+    this.drawing = false;
     this.dirty = true;
+  }
+
+  /** Maps normalized stage coords (0..1) into flat sheet coords; returns null if outside sheet. */
+  stageToSheet(norm: Point): Point | null {
+    const p = transformPoint(this.deskToSheet, { x: norm.x * SIM_W, y: norm.y * SIM_H });
+    if (p.x < 4 || p.y < 4 || p.x > SIM_SHEET_W - 4 || p.y > SIM_SHEET_H - 4) return null;
+    return p;
+  }
+
+  beginFreehand(norm: Point): boolean {
+    const p = this.stageToSheet(norm);
+    if (!p) return false;
+    this.drawing = true;
+    this.freehand.push([p]);
+    this.dirty = true;
+    return true;
+  }
+
+  extendFreehand(norm: Point) {
+    if (!this.drawing || !this.freehand.length) return;
+    const p = this.stageToSheet(norm);
+    if (!p) return;
+    const cur = this.freehand[this.freehand.length - 1];
+    const last = cur[cur.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) < 1.5) return;
+    cur.push(p);
+    this.dirty = true;
+  }
+
+  endFreehand() {
+    this.drawing = false;
   }
 
   /** Re-renders only when dirty or while a stroke is mid-write animation. */
@@ -189,6 +224,27 @@ export class SimulatedDesk {
       ctx.rotate(-0.018);
       ctx.fillText(s.preset.text, 0, 0);
       ctx.restore();
+    }
+
+    // User freehand ink strokes drawn directly onto the tilted sheet
+    if (this.freehand.length > 0) {
+      ctx.strokeStyle = "#161920";
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+      for (const path of this.freehand) {
+        if (path.length === 1) {
+          ctx.beginPath();
+          ctx.arc(path[0].x, path[0].y, 1.4, 0, Math.PI * 2);
+          ctx.fillStyle = "#161920";
+          ctx.fill();
+          continue;
+        }
+        ctx.beginPath();
+        ctx.moveTo(path[0].x, path[0].y);
+        for (let i = 1; i < path.length; i++) ctx.lineTo(path[i].x, path[i].y);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
