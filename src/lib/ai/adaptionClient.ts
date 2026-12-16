@@ -122,26 +122,39 @@ async function callAdaptionEndpoint(url: string, userPrompt: string): Promise<Re
 }
 
 async function callGeminiFallback(apiKey: string, userPrompt: string): Promise<Record<string, unknown> | null> {
-  const endpoint =
-    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
-  const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
-      contents: [{ parts: [{ text: userPrompt }] }],
-      generationConfig: {
-        temperature: 0.2,
-        responseMimeType: "application/json",
-      },
-    }),
-  });
-  if (!res.ok) throw new Error(`Gemini HTTP ${res.status}`);
-  const json = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-  return parseJsonObject(text);
+  const custom = process.env.GEMINI_MODEL?.trim();
+  const models = custom
+    ? [custom, "gemini-flash-lite-latest", "gemini-3-flash-preview"]
+    : ["gemini-flash-lite-latest", "gemini-3-flash-preview"];
+
+  for (const model of models) {
+    try {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
+      const res = await fetch(`${endpoint}?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+          contents: [{ parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: 0.2,
+            responseMimeType: "application/json",
+          },
+        }),
+      });
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      const parsed = parseJsonObject(text);
+      if (parsed) return parsed;
+    } catch {
+      // Try next fallback model
+    }
+  }
+  return null;
 }
 
 export function normalizeAction(

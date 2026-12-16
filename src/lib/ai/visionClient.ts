@@ -9,8 +9,13 @@ export interface OcrResult {
   latencyMs: number;
 }
 
-const GEMINI_ENDPOINT =
-  "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
+const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const DEFAULT_MODELS = ["gemini-flash-lite-latest", "gemini-3-flash-preview"];
+
+function geminiModels(): string[] {
+  const custom = process.env.GEMINI_MODEL?.trim();
+  return custom ? [custom, ...DEFAULT_MODELS.filter((m) => m !== custom)] : DEFAULT_MODELS;
+}
 
 const OCR_PROMPT = [
   "You are reading a tight crop of fresh handwritten ink from a physical sheet of paper.",
@@ -35,50 +40,55 @@ export async function readHandwriting(
 
   const cleanBase64 = imageBase64.replace(/^data:image\/\w+;base64,/, "");
 
-  try {
-    const res = await fetch(`${GEMINI_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [
-          {
-            parts: [
-              { text: OCR_PROMPT },
-              { inline_data: { mime_type: mimeType, data: cleanBase64 } },
-            ],
+  for (const model of geminiModels()) {
+    try {
+      const res = await fetch(`${GEMINI_BASE}/${model}:generateContent?key=${encodeURIComponent(apiKey)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(12000),
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: OCR_PROMPT },
+                { inline_data: { mime_type: mimeType, data: cleanBase64 } },
+              ],
+            },
+          ],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: "application/json",
           },
-        ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: "application/json",
-        },
-      }),
-    });
+        }),
+      });
 
-    if (!res.ok) {
-      const errText = await res.text().catch(() => "");
-      throw new Error(`Gemini OCR ${res.status}: ${errText.slice(0, 160)}`);
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        console.warn(`[visionClient] ${model} HTTP ${res.status}: ${errText.slice(0, 120)}`);
+        continue;
+      }
+
+      const json = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const raw = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
+      const parsed = safeJson(raw);
+      const sym = parsed?.detectedSymbol === "?" || parsed?.detectedSymbol === "~" ? parsed.detectedSymbol : gestureHint;
+
+      return {
+        transcription: typeof parsed?.transcription === "string" ? parsed.transcription.trim() : raw.trim(),
+        detectedSymbol: sym,
+        subject: typeof parsed?.subject === "string" ? parsed.subject.toLowerCase() : "notes",
+        confidence: typeof parsed?.confidence === "number" ? clamp01(parsed.confidence) : 0.85,
+        mocked: false,
+        latencyMs: Math.round(performance.now() - t0),
+      };
+    } catch (err) {
+      console.warn(`[visionClient] ${model} failed:`, (err as Error).message);
     }
-
-    const json = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const raw = json.candidates?.[0]?.content?.parts?.[0]?.text ?? "";
-    const parsed = safeJson(raw);
-    const sym = parsed?.detectedSymbol === "?" || parsed?.detectedSymbol === "~" ? parsed.detectedSymbol : gestureHint;
-
-    return {
-      transcription: typeof parsed?.transcription === "string" ? parsed.transcription.trim() : raw.trim(),
-      detectedSymbol: sym,
-      subject: typeof parsed?.subject === "string" ? parsed.subject.toLowerCase() : "notes",
-      confidence: typeof parsed?.confidence === "number" ? clamp01(parsed.confidence) : 0.85,
-      mocked: false,
-      latencyMs: Math.round(performance.now() - t0),
-    };
-  } catch (err) {
-    console.warn("[visionClient] falling back after error:", (err as Error).message);
-    return mockOcr(gestureHint, performance.now() - t0, demoTextHint);
   }
+
+  return mockOcr(gestureHint, performance.now() - t0, demoTextHint);
 }
 
 function mockOcr(gestureHint: GestureTag | null, elapsed: number, demoTextHint?: string | null): OcrResult {

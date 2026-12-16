@@ -794,7 +794,7 @@ export default function PaperWorkspace() {
             <span className="text-muted">Memory{edges.length > 0 ? ` (${edges.length})` : ""}</span>
           </button>
         </div>
-        <div className="flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:justify-end sm:overflow-visible sm:pb-0">
+        <div className="no-scrollbar flex w-full items-center gap-1.5 overflow-x-auto pb-0.5 sm:w-auto sm:flex-wrap sm:justify-end sm:overflow-visible sm:pb-0">
           {devices.length > 1 && (
             <select
               aria-label="Camera"
@@ -999,7 +999,7 @@ export default function PaperWorkspace() {
                     type="button"
                     title={preset.hint}
                     onClick={() => triggerDemoStroke(preset)}
-                    className="h-7 rounded border border-line bg-bg px-2.5 font-mono text-[11px] hover:border-fg"
+                    className="h-8 rounded border border-line bg-bg px-2.5 font-mono text-[11px] active:bg-fg active:text-bg hover:border-fg sm:h-7"
                   >
                     {preset.label}
                   </button>
@@ -1008,7 +1008,7 @@ export default function PaperWorkspace() {
               <button
                 type="button"
                 onClick={clearDemoDesk}
-                className="h-7 rounded border border-line px-2.5 font-mono text-[11px] text-muted hover:text-fg"
+                className="h-8 rounded border border-line px-2.5 font-mono text-[11px] text-muted hover:text-fg sm:h-7"
               >
                 Clear sheet
               </button>

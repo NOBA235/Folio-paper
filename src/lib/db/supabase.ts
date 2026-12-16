@@ -94,7 +94,7 @@ async function sbFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 /**
- * Generates a 768-dim embedding via Gemini text-embedding-004 when GEMINI_API_KEY
+ * Generates a 768-dim embedding via Gemini gemini-embedding-001 when GEMINI_API_KEY
  * is set, falling back to a deterministic hashed token/trigram unit vector so
  * pgvector & local cosine search work identically without network keys.
  */
@@ -103,13 +103,15 @@ export async function embedText(text: string): Promise<number[]> {
   if (apiKey && text.trim()) {
     try {
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent?key=${encodeURIComponent(apiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-001:embedContent?key=${encodeURIComponent(apiKey)}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(8000),
           body: JSON.stringify({
-            model: "models/text-embedding-004",
+            model: "models/gemini-embedding-001",
             content: { parts: [{ text }] },
+            outputDimensionality: EMBED_DIM,
           }),
         },
       );

@@ -31,3 +31,11 @@ body {
   background: var(--fg);
   color: var(--bg);
 }
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
